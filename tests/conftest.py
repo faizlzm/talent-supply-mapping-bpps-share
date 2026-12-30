@@ -21,10 +21,10 @@ def employee(number, **overrides):
     return {
         "nip": f"{number:018d}", "nama": "TOKEN SINTETIS", "status": "PNS",
         "golongan": " III / a ", "jabatan_lengkap": "JABATAN SINTETIS AHLI PERTAMA",
-        "jenis_jabatan": "JABATAN FUNGSIONAL", "kategori_jf": "JF BIDANG PU",
+        "jenis_jabatan": "JABATAN FUNGSIONAL", "jenjang": "AHLI PERTAMA",
         "unor_asal": UNOR, "balai_asal": "Balai Sintetis", "provinsi_asal": "GORONTALO",
         "skp": "Sangat Baik || Tidak Lengkap || Tidak Terkirim BKN", "usia": 30,
-        "bertalenta": "YA", "jabatan_rangkap": None, **overrides,
+        "bertalenta": "YA", "jabatan_rangkap": None, "pnt": None, "snt": None, "bnt": None, "pbj": None, **overrides,
     }
 
 
@@ -36,6 +36,6 @@ def refs(config):
         ("KHUSUS AHLI PERTAMA", "HANYA DKI JAKARTA", None),
     ], columns=["jf_pu", "catatan_wilayah", "jf_non_pu"])
     balai = pd.DataFrame([
-        (AREA, 40, 10), ("DKI JAKARTA", 40, 10),
-    ], columns=["wilayah", "kebutuhan_jf_pu", "kebutuhan_jf_non_pu"])
+        (AREA, 40, 10, 2, 1), ("DKI JAKARTA", 40, 10, 0, 0),
+    ], columns=["wilayah", "kebutuhan_jf_pu", "kebutuhan_jf_non_pu", "eksisting_jf_pu", "eksisting_jf_non_pu"])
     return make_references(jf, balai, config["rules"])

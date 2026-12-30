@@ -1,11 +1,5 @@
-pandas
-numpy
-openpyxl
-matplotlib
-seaborn
-jupyter
-ipykernel
-python-docx
-PyYAML
-pytest
-python-pptx
+pandas==3.1.2
+openpyxl==3.1.5
+PyYAML==6.0.5
+matplotlib==3.11.2
+pytest==9.2.0

@@ -1,14 +1,18 @@
 """Pembuatan workbook internal dan verifikasi hasil setelah ditulis."""
-from collections import Counter
-from copy import copy
 from numbers import Integral, Real
+from textwrap import wrap
 
 import pandas as pd
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from .output_schema import (
+    CAPACITY, GUIDE, KINDS, LAYER, RECAP, RECAP_METRICS, RECAP_PATHS,
+    UNOR_LABELS, dictionary_rows, recap_header_layout, schema,
+)
 from .sources import norm, require
+from .verification import read_recap, verify_output
 
 
 def cell_value(value):
@@ -30,78 +34,166 @@ def write_row(sheet, number, values):
             cell.data_type = "s"
 
 
-def plain_sheet(book, name, frame):
+def emphasize_total(sheet, number):
+    for cell in sheet[number]:
+        cell.fill = PatternFill("solid", fgColor="17324D")
+        cell.font = Font(color="FFFFFF", bold=True)
+
+
+def plain_sheet(book, name, frame, columns, totals=False):
     sheet = book.create_sheet(name)
+    frame = frame[list(columns)].rename(columns={key: c.name for key, c in columns.items()})
     write_row(sheet, 1, frame.columns)
     for number, row in enumerate(frame.itertuples(index=False, name=None), 2):
         write_row(sheet, number, row)
     for cell in sheet[1]:
         cell.fill = PatternFill("solid", fgColor="234565")
         cell.font = Font(color="FFFFFF", bold=True)
-    for i, header in enumerate(frame.columns, 1):
+    if totals:
+        for number, value in enumerate(frame.iloc[:, 0], 2):
+            if value == "TOTAL":
+                emphasize_total(sheet, number)
+    for i, (header, spec) in enumerate(zip(frame.columns, columns.values(), strict=True), 1):
         sample = frame.iloc[:100, i - 1].dropna().astype(str).str.len().tolist()
         sheet.column_dimensions[get_column_letter(i)].width = min(62, max(12, len(header) + 2, *sample))
-        if norm(header) == "NIP":
+        if spec.kind in {"Teks 18 digit", "Bilangan bulat"}:
             for row in range(2, sheet.max_row + 1):
-                sheet.cell(row, i).number_format = "@"
+                sheet.cell(row, i).number_format = "@" if spec.kind == "Teks 18 digit" else "#,##0"
+        if name == GUIDE:
+            for row in range(2, sheet.max_row + 1):
+                sheet.cell(row, i).alignment = Alignment(wrap_text=True, vertical="top")
+                width = sheet.column_dimensions[get_column_letter(i)].width
+                value = str(sheet.cell(row, i).value)
+                height = 15 * max(1, len(wrap(value, int(width * 0.85))))
+                sheet.row_dimensions[row].height = max(sheet.row_dimensions[row].height or 30, height)
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
     return sheet
 
 
-def copy_style(destination, source):
-    for field in ("font", "fill", "border", "alignment", "number_format", "protection"):
-        setattr(destination, field, copy(getattr(source, field)))
+def recap_sheet(book, target, potential, selected):
+    sheet = book.create_sheet(RECAP)
+    regions = target["wilayah_tujuan"].drop_duplicates()
+    gap = target.set_index(["wilayah_tujuan", "jenis_jf"])
+    breakdowns = {}
+    for metric, rows, group in (("potensi", potential, "kategori"), ("diambil", selected, "jenis_jf")):
+        owners = rows["unor_asal"].map(UNOR_LABELS)
+        require(owners.notna().all(), "Unor asal kandidat belum tersedia pada Rekap BPPS.")
+        breakdowns[metric] = rows.assign(unor=owners).groupby(["wilayah_tujuan", group, "unor"]).size()
+    wide = pd.DataFrame(index=regions)
+    for metric, group, unor in RECAP_PATHS:
+        if unor == "TOTAL":
+            values = wide.loc[:, [(metric, group, label) for label in UNOR_LABELS.values()]].sum(axis=1)
+        elif unor:
+            index = pd.MultiIndex.from_product([regions, [group], [unor]])
+            values = breakdowns[metric].reindex(index, fill_value=0).to_numpy()
+        else:
+            index = pd.MultiIndex.from_product([regions, [group]])
+            values = gap[metric].reindex(index).to_numpy()
+        wide[metric, group, unor] = values
+    for row, col, end_row, end_col, label in recap_header_layout():
+        sheet.cell(row, col, label)
+        if (row, col) != (end_row, end_col):
+            sheet.merge_cells(start_row=row, start_column=col, end_row=end_row, end_column=end_col)
+    for number, row in enumerate(wide.itertuples(), 4):
+        write_row(sheet, number, row)
+    write_row(sheet, sheet.max_row + 1, ["TOTAL", *wide.sum()])
+
+    colors = {metric: color for metric, color in zip(
+        ("kebutuhan", "bezetting", "gap_awal", "potensi", "diambil", "sisa_gap"),
+        ("17324D", "234565", "17324D", "1D4162", "244C70", "17324D"), strict=True)}
+    centered = Alignment(horizontal="center", vertical="center")
+    separator = Side(style="medium", color="7892AB")
+    stripe = PatternFill("solid", fgColor="EEF4F9")
+    subtotal = PatternFill("solid", fgColor="DFEAF3")
+    last_row = sheet.max_row
+    for i, path in enumerate([("", "", ""), *RECAP_PATHS], 1):
+        metric, _, unor = path
+        edge = i == 1 or i == sheet.max_column or metric != RECAP_PATHS[i - 1][0] or unor == "TOTAL"
+        for row in range(1, last_row + 1):
+            cell = sheet.cell(row, i)
+            right = separator if edge else None
+            if row <= 3:
+                color = "17324D" if unor == "TOTAL" and row == 3 else colors.get(metric, "17324D")
+                cell.fill = PatternFill("solid", fgColor=color)
+                cell.font = Font(color="FFFFFF", bold=True)
+                cell.alignment = centered
+            elif row == last_row:
+                cell.fill = PatternFill("solid", fgColor="17324D")
+                cell.font = Font(color="FFFFFF", bold=True)
+            elif unor == "TOTAL":
+                cell.fill = subtotal
+                cell.font = Font(bold=True, color="17324D")
+            elif row % 2 == 0:
+                cell.fill = stripe
+            cell.border = Border(right=right)
+            if i > 1 and row > 3:
+                cell.number_format = "#,##0"
+        sheet.column_dimensions[get_column_letter(i)].width = 12 if i > 1 else max(24, regions.str.len().max() + 3)
+    for row in (1, 2, 3, last_row):
+        sheet.row_dimensions[row].height = 24
+    sheet.freeze_panes = "B4"
+    sheet.sheet_view.showGridLines = False
+    return sheet
 
 
-def reference_sheet(book, template, expected):
-    keys = [norm(cell.value) for cell in template[1]]
-    require(keys == expected, "Susunan header sheet hijau Rev1 berbeda dari format yang didukung.")
-    sheet = book.create_sheet(template.title)
-    write_row(sheet, 1, [cell.value for cell in template[1]])
-    sheet.sheet_properties.tabColor = copy(template.sheet_properties.tabColor)
-    sheet.row_dimensions[1].height = template.row_dimensions[1].height
-    for key, dimension in template.column_dimensions.items():
-        output = sheet.column_dimensions[key]
-        output.width = dimension.width
-        output.min, output.max = dimension.min, dimension.max
-    for dest, source in zip(sheet[1], template[1], strict=True):
-        copy_style(dest, source)
+GREEN_FONT = Font(name="Aptos Narrow", size=11)
+GREEN_HEADER_FONT = Font(name="Aptos Narrow", size=11, bold=True, color="17324D")
+GREEN_HEADER_FILL = PatternFill("solid", fgColor="EAF3DF")
+GREEN_GRID = Border(bottom=Side(style="thin", color="D8E2D3"))
+GREEN_HEADER_ALIGNMENT = Alignment(horizontal="center", vertical="center", wrap_text=True)
+GREEN_ROW_ALIGNMENT = Alignment(vertical="center")
+GREEN_WIDTHS = {
+    "nama": 46, "nip": 22, "jabatan_lengkap": 63, "unor_asal": 32, "balai_asal": 65,
+    "wilayah_tujuan": 28, "provinsi_asal": 28, "balai_tujuan": 40,
+}
+
+
+def green_header(book, title, columns):
+    sheet = book.create_sheet(title)
+    write_row(sheet, 1, [column.name for column in columns.values()])
+    sheet.sheet_properties.tabColor = "FF92D050"
+    sheet.row_dimensions[1].height = 30
+    for index, (key, column) in enumerate(columns.items(), 1):
+        cell = sheet.cell(1, index)
+        cell.font = GREEN_HEADER_FONT
+        cell.fill = GREEN_HEADER_FILL
+        cell.border = GREEN_GRID
+        cell.alignment = GREEN_HEADER_ALIGNMENT
+        sheet.column_dimensions[get_column_letter(index)].width = max(12, len(column.name) + 3,
+                                                                       GREEN_WIDTHS.get(key, 0))
     sheet.freeze_panes = "A2"
     return sheet
 
 
-def green_names(book, template, selected, labels):
-    fields = {
-        "NO": None, "NAMA LENGKAP": "nama", "NIP": "nip", "PANGKAT": "pangkat",
-        "GOLONGAN": "golongan", "TMT": "tmt", "NAMA JABATAN": "jabatan_lengkap_sumber",
-        "JENJANG JABATAN": "jenjang", "UNIT ORGANISASI": "unor_asal_sumber",
-        "UNIT KERJA": "balai_asal_sumber", "PROPINSI": "provinsi_asal", "TIPE": None,
-        "SKP": "predikat_skp", "PROVINSI PENUGASAN": "wilayah_tujuan",
-        "BALAI PENUGASAN": None, "PNT": "pnt", "SNT": "snt", "BNT": "bnt", "PBJ": "pbj",
-        "SERTIFIKAT": None, "USIA": "usia_urut", "SUMBER": "predikat_skp",
-        "POTENSI PERBENDAHARAAN": None, "TAHUN MASUK": "tahun_masuk",
-    }
-    sheet = reference_sheet(book, template, list(fields))
-    for number, record in enumerate(selected.to_dict("records"), 1):
-        values = {key: record[field] for key, field in fields.items() if field}
-        values.update({
-            "NO": number, "TIPE": "BIDANG PU" if record["jenis_jf"] == "JF PU" else "NON BIDANG PU",
-            "BALAI PENUGASAN": labels.get(record["wilayah_tujuan"]),
-            "POTENSI PERBENDAHARAAN": "INDIKASI" if record["indikasi_rangkap"] else None,
-        })
-        write_row(sheet, number + 1, [values.get(key) for key in fields])
-        for dest, source in zip(sheet[number + 1], template[2], strict=True):
-            copy_style(dest, source)
-        sheet.cell(number + 1, 3).number_format = "@"
+def style_green_row(sheet, number, columns):
+    for cell, key in zip(sheet[number], columns, strict=True):
+        cell.font = GREEN_FONT
+        cell.border = GREEN_GRID
+        cell.alignment = GREEN_ROW_ALIGNMENT
+        if key == "nip":
+            cell.number_format = "@"
+        elif key in {"no", "jumlah_sertifikat", "usia", "layer", "subtotal", "diambil"}:
+            cell.number_format = "0"
+
+
+def green_names(book, selected, columns):
+    sheet = green_header(book, "Nama-nama", columns)
+    display = selected.assign(
+        no=range(1, len(selected) + 1), balai_tujuan=None,
+        jabatan_lengkap=selected["jabatan_lengkap_sumber"], unor_asal=selected["unor_asal_sumber"],
+        balai_asal=selected["balai_asal_sumber"], usia=selected["usia_urut"],
+        indikasi_rangkap=selected["indikasi_rangkap"].map({True: "INDIKASI"}),
+    )
+    for number, row in enumerate(display[list(columns)].itertuples(index=False, name=None), 2):
+        write_row(sheet, number, row)
+        style_green_row(sheet, number, columns)
     sheet.auto_filter.ref = sheet.dimensions
     return sheet
 
 
-def green_positions(book, template, selected):
-    headers = ["NO", "PROVINSI PENUGASAN", "UNIT ORGANISASI", "UNIT KERJA",
-               "TOTAL", "NAMA JABATAN", "JUMLAH"]
-    sheet = reference_sheet(book, template, headers)
+def green_positions(book, selected, columns):
+    sheet = green_header(book, "Jumlah Perjabatan", columns)
     area_keys = ["wilayah_tujuan", "unor_asal", "balai_asal"]
     ordered = selected.sort_values([*area_keys, "jabatan_lengkap"], kind="stable")
     for number, (area, area_rows) in enumerate(ordered.groupby("wilayah_tujuan"), 1):
@@ -117,8 +209,7 @@ def green_positions(book, template, selected):
                     row["balai_asal_sumber"] if i == 0 else None, len(unit_rows) if i == 0 else None,
                     row["jabatan_lengkap_sumber"], len(jobs),
                 ])
-                for dest, source in zip(sheet[sheet.max_row], template[2], strict=True):
-                    copy_style(dest, source)
+                style_green_row(sheet, sheet.max_row, columns)
             if sheet.max_row > unit_start:
                 for col in (3, 4, 5):
                     sheet.merge_cells(start_row=unit_start, start_column=col,
@@ -128,85 +219,111 @@ def green_positions(book, template, selected):
                 sheet.merge_cells(start_row=area_start, start_column=col,
                                   end_row=sheet.max_row, end_column=col)
     write_row(sheet, sheet.max_row + 1, ["TOTAL", None, None, None, len(selected), None, len(selected)])
-    for cell in sheet[sheet.max_row]:
-        copy_style(cell, template.cell(template.max_row, cell.column))
+    emphasize_total(sheet, sheet.max_row)
     return sheet
 
 
-AUDIT_COLUMNS = {
-    "baris_sumber": "Baris sumber", "nip": "NIP", "nama": "Nama", "unor_asal_sumber": "Unor asal",
-    "balai_asal_sumber": "Balai asal", "provinsi_asal": "Provinsi asal", "wilayah_tujuan": "Wilayah tujuan",
-    "jabatan_lengkap_sumber": "Nama jabatan sumber", "jenjang": "Jenjang", "jenis_jf": "Jenis JF",
-    "kategori": "Kategori", "wilayah_formasi_khusus": "Cakupan formasi khusus",
-    "golongan": "Golongan", "predikat_skp": "Predikat SKP", "bertalenta": "Bertalenta", "usia": "Usia",
-    "dalam_rev1": "NIP ada di Rev1", "dalam_eksisting": "Dalam cakupan eksisting awal",
-    "jabatan_rangkap": "Jabatan rangkap sumber", "indikasi_rangkap": "Indikasi perbendaharaan",
-    "catatan_mapping": "Catatan mapping", "alasan_screening": "Alasan eksklusi screening",
-    "urutan_ranking": "Urutan ranking skenario", "keputusan": "Keputusan atau alasan",
+def potential_candidates(pool, source, keys):
+    """Atribusikan kapasitas kelompok asal menurut urutan kandidat sebelum GAP."""
+    ranked = pool.sort_values("urutan_ranking").merge(
+        source[[*keys, "maksimal_potensi"]], on=keys, how="left", validate="many_to_one")
+    within_capacity = ranked.groupby(keys, sort=False, dropna=False).cumcount().lt(ranked["maksimal_potensi"])
+    return ranked.loc[within_capacity]
+
+
+def layer_totals(pool, selected, potential):
+    groups = ["layer", "jenis_jf"]
+    summary = pd.concat([
+        pool.groupby(groups).size().rename("talenta"),
+        potential.groupby(groups).size().rename("maksimal_potensi"),
+        selected.groupby(groups).size().rename("diambil"),
+    ], axis=1).reindex(pd.MultiIndex.from_product(((1, 2, 3), KINDS), names=groups)).fillna(0).astype(int)
+    rows = []
+    for layer, block in summary.groupby(level="layer"):
+        rows.extend((layer, kind, *values) for (_, kind), values in zip(block.index, block.to_numpy(), strict=True))
+        rows.append((layer, "TOTAL", *block.sum()))
+    rows.append(("TOTAL", "TOTAL", *summary.sum()))
+    return pd.DataFrame(rows, columns=[*groups, *summary.columns])
+
+
+RUN_LABELS = {
+    "pegawai_sumber": "Jumlah Pegawai pada Snapshot", "pegawai_pns": "Jumlah PNS pada Snapshot",
+    "pegawai_pppk": "Jumlah PPPK pada Snapshot", "pns_balai": "Eksisting PNS",
+    "pppk_balai": "Eksisting PPPK", "eksisting_balai": "Total Eksisting Balai Asal",
+    "eksisting_jenis_jf_belum_terpetakan": "Eksisting dengan Bidang JF Belum Terpetakan",
+    "kebutuhan": "Kebutuhan", "bezetting": "Bezetting", "gap_awal": "GAP Awal",
+    "sisa_gap": "Sisa GAP", "talenta": "Jumlah Kandidat", "maksimal_potensi": "Maksimal Potensi",
+    "diambil": "Jumlah Diambil",
 }
 
 
-def write_workbook(path, template_book, config, selected, audit, source, target, checks, details, labels):
+def write_workbook(path, config, selected, audit, source, target, checks, details):
+    columns = schema(config["rules"]["threshold"]["proporsi"])
     book = Workbook()
+    book.properties.creator = "Talent Supply Mapping BPPS"
     book.remove(book.active)
-    plain_sheet(book, "Rekap BPPS", target.rename(columns={
-        "wilayah_tujuan": "Wilayah BPPS", "jenis_jf": "Jenis JF", "kebutuhan": "Kebutuhan",
-        "bezetting": "Bezetting", "gap_awal": "GAP awal", "diambil": "Diambil", "sisa_gap": "Sisa GAP",
-    }))
-    unor = source.groupby("unor_asal")[["eksisting_aktif", "threshold", "talenta",
-                                         "maksimal_potensi", "diambil"]].sum()
+    pool = audit.loc[audit["urutan_ranking"].notna()]
+    potential = potential_candidates(pool, source, config["rules"]["threshold"]["kunci_kelompok"])
+    require(len(potential) == source["maksimal_potensi"].sum(),
+            "Potensi sebelum GAP tidak sesuai dengan kapasitas asal.")
+    recap_sheet(book, target, potential, selected)
+    unor = source.groupby("unor_asal")[["eksisting", "threshold", "talenta", "maksimal_potensi", "diambil"]].sum()
     unor = unor.reindex([norm(value) for value in config["rules"]["eligibility"]["unor"]], fill_value=0)
-    unor.index.name = "Unor asal"
-    plain_sheet(book, "Potensi per Unor", unor.drop(columns="diambil").reset_index().rename(columns={
-        "eksisting_aktif": "Eksisting aktif", "threshold": "Threshold", "talenta": "Talenta",
-        "maksimal_potensi": "Maksimal potensi",
-    }))
-    plain_sheet(book, "Pengambilan per Unor", unor[["maksimal_potensi", "diambil"]].reset_index()
-                .rename(columns={"maksimal_potensi": "Maksimal potensi", "diambil": "Diambil"}))
-    plain_sheet(book, "Threshold Balai Asal", source.rename(columns={
-        "unor_asal": "Unor asal", "balai_asal": "Balai asal", "jabatan_lengkap": "Nomenklatur jabatan",
-        "jenjang": "Jenjang", "eksisting_awal": "Eksisting awal", "nip_rev1": "NIP Rev1 pada kelompok",
-        "eksisting_aktif": "Eksisting aktif", "threshold": "Threshold", "talenta": "Talenta",
-        "maksimal_potensi": "Maksimal potensi", "diambil": "Diambil", "sisa_potensi": "Sisa potensi",
-    }))
-    templates = config["outputs"]["reference_sheets"]
-    green_positions(book, template_book[templates["perjabatan"]], selected)
-    green_names(book, template_book[templates["nama_nama"]], selected, labels)
-    plain_sheet(book, "Audit Kandidat", audit[list(AUDIT_COLUMNS)].rename(columns=AUDIT_COLUMNS))
+    unor.loc["TOTAL"] = unor.sum()
+    unor = unor.rename_axis("unor_asal").reset_index()
+    for name in ("Potensi per Unor", "Pengambilan per Unor"):
+        plain_sheet(book, name, unor, columns[name], totals=True)
+    plain_sheet(book, CAPACITY, source, columns[CAPACITY])
+    green_positions(book, selected, columns["Jumlah Perjabatan"])
+    green_names(book, selected, columns["Nama-nama"])
+
+    picked = audit["keputusan"].eq("Diambil")
+    status = pd.Series("Di Luar Pool Kandidat", index=audit.index)
+    status.loc[pool.index] = "Tidak Diambil"
+    status.loc[picked] = "Diambil"
+    audit_display = audit.assign(
+        jabatan_lengkap=audit["jabatan_lengkap_sumber"], unor_asal=audit["unor_asal_sumber"],
+        balai_asal=audit["balai_asal_sumber"], layer=audit["layer"].where(audit["layer"].gt(0)),
+        status_seleksi=status, alasan_tidak_diambil=audit["keputusan"].where(~picked),
+    )
+    plain_sheet(book, "Audit Kandidat", audit_display, columns["Audit Kandidat"])
+    layer = layer_totals(pool, selected, potential)
+    layer_sheet = plain_sheet(book, LAYER, layer, columns[LAYER], totals=True)
+    for number, field in enumerate(layer["jenis_jf"], 2):
+        if field == "TOTAL" and layer_sheet.cell(number, 1).value != "TOTAL":
+            for cell in layer_sheet[number]:
+                cell.font = Font(bold=True)
+                cell.fill = PatternFill("solid", fgColor="EEF4F9")
+
     passed = [(name, "Lulus") for name in checks]
-    plain_sheet(book, "Validasi", pd.DataFrame([*passed, *details.items()],
-                                             columns=["Pemeriksaan atau metrik", "Hasil"]))
+    labels = {**RUN_LABELS, "threshold": columns[CAPACITY]["threshold"].name}
+    results = [*passed, *((labels[key], value) for key, value in details.items())]
+    plain_sheet(book, "Validasi", pd.DataFrame(results, columns=["check", "value"]), columns["Validasi"])
+    plain_sheet(book, GUIDE, pd.DataFrame(dictionary_rows(columns), columns=list(columns[GUIDE])), columns[GUIDE])
     book.save(path)
     book.close()
 
 
-def validate_workbook(path, config, selected):
-    book = load_workbook(path, read_only=True, data_only=True)
+def validate_workbook(path, config, selected, target, audit, scenario, aliases):
+    proportion = config["rules"]["threshold"]["proporsi"]
+    verified = verify_output(path, proportion, scenario, None, aliases)
+    require(verified["diambil"] == len(selected)
+            and verified["talenta"] == audit["urutan_ranking"].notna().sum()
+            and verified["sisa_gap"] == target["sisa_gap"].sum(),
+            "Total workbook berbeda dari hasil skenario.")
+    book = load_workbook(path, read_only=True)
     try:
-        sheets = config["outputs"]["reference_sheets"]
-        names = list(book[sheets["nama_nama"]].iter_rows(min_row=2))
-        require(len(names) == len(selected) and all(row[2].data_type == "s" for row in names)
-                and [row[2].value for row in names] == selected["nip"].tolist(),
-                "Sheet Nama-nama berbeda dari pilihan pipeline.")
-        by_name = Counter((norm(row[13].value), norm(row[8].value), norm(row[9].value), norm(row[6].value))
-                          for row in names)
-        by_position = Counter()
-        area = unor = unit = ""
-        rows = book[sheets["perjabatan"]].iter_rows(min_row=2, values_only=True)
-        total = None
-        for number, province, office, balai, subtotal, title, count in rows:
-            if number == "TOTAL":
-                total = count
-                continue
-            area, unor, unit = norm(province) or area, norm(office) or unor, norm(balai) or unit
-            by_position[area, unor, unit, norm(title)] += count
-        require(total == len(selected) and by_name == by_position,
-                "Jumlah Perjabatan berbeda dari Nama-nama per wilayah, asal, atau jabatan.")
-
-        for name in ("Rekap BPPS", "Pengambilan per Unor", "Threshold Balai Asal"):
-            rows = book[name].values
-            position = next(rows).index("Diambil")
-            total = sum(row[position] for row in rows)
-            require(total == len(selected), f"Total {name} berbeda dari Nama-nama.")
+        names = book["Nama-nama"].values
+        header = next(names)
+        nip = header.index("NIP")
+        name = header.index("Nama Lengkap")
+        require([(row[nip], row[name]) for row in names] == list(
+            selected[["nip", "nama"]].itertuples(index=False, name=None)),
+            "Identitas pada Nama-nama berbeda dari hasil skenario.")
+        keys = ["wilayah_tujuan", "jenis_jf"]
+        recap = read_recap(book[RECAP]).set_axis([*keys, *RECAP_METRICS], axis=1)
+        require(recap.to_dict("records") == recap[keys].merge(
+            target, on=keys, how="left", validate="one_to_one")[recap.columns].to_dict("records"),
+            "Rekap BPPS berbeda dari nilai KAMUS atau hasil skenario.")
     finally:
         book.close()

@@ -33,3 +33,29 @@ def test_empty_sheet_with_headers_is_valid():
     sheet.append([None, None])
     frame = read_frame(book, SPEC, "uji")
     assert frame.empty and frame.columns.tolist() == ["baris_sumber", "nip", "nama"]
+
+
+def test_dictionary_sections_detect_swapped_columns():
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "BALAI"
+    sheet.append(["Wilayah", "EKSITING", "Kebutuhan"])
+    sheet.append([None, "JF PU", "JF PU"])
+    spec = {
+        "sheet": "BALAI", "header_rows": [1, 2],
+        "columns": {"kebutuhan": "B", "eksisting": "C"},
+        "expected_headers": {"kebutuhan": "JF PU", "eksisting": "JF PU"},
+        "expected_sections": {"kebutuhan": "Kebutuhan", "eksisting": "EKSITING"},
+    }
+    with pytest.raises(PipelineError, match="Header bagian kamus"):
+        read_frame(book, spec, "balai", positional=True)
+
+
+def test_classification_reference_rejects_conflicting_duplicate(tmp_path):
+    from src.sources import read_sources
+
+    path = tmp_path / "klasifikasi.csv"
+    path.write_text("jabatan_lengkap,jenis_jf\nJF SINTETIS,JF PU\n jf   sintetis ,JF Non PU\n",
+                    encoding="utf-8")
+    with pytest.raises(PipelineError, match="duplikat"):
+        read_sources({"klasifikasi_jf": {"path": path.name}}, tmp_path)

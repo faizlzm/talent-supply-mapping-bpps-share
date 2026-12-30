@@ -1,16 +1,29 @@
-# Sumber lokal, data antara, dan hasil beridentitas
-/data/raw/
-/data/processed/
-/outputs/internal/
-/outputs/pipeline/
-/outputs/excel/02_Talent_Pool_BPPS_Internal.xlsx
-/references/Potensi.zip
+# Sumber dan hasil lokal
+/data/
+/outputs/
+/references/
+/notebooks/
+*.xlsx
+*.xls
+*.xlsm
+*.xlsb
+*.ipynb
+*.zip
+*.pptx
+*.docx
 
-# Artefak lokal Python, Jupyter, dan Excel
+# Lingkungan dan artefak pengujian lokal
 .venv/
+.env
+.env.*
+config.local.yaml
+.vscode/
+.idea/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .ipynb_checkpoints/
+.coverage
 .DS_Store
-~$*.xlsx
+*.tmp
+*.bak

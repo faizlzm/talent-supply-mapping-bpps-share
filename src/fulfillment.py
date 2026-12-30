@@ -1,7 +1,7 @@
 """Pengambilan deterministik dengan dua batas yang dijalankan bersamaan."""
 from collections import Counter
 
-from .sources import require
+from .sources import normalize, require
 
 
 def run_scenario(pegawai, capacity, gap, scenario, rules):
@@ -24,11 +24,10 @@ def run_scenario(pegawai, capacity, gap, scenario, rules):
     remainder_gap = gap.set_index(destinations)["gap_awal"].to_dict()
 
     pool["prioritas_kategori"] = pool["kategori"].map({k: i for i, k in enumerate(ranking["kategori"])})
-    pool["prioritas_bertalenta"] = pool["label_bertalenta"].map({k: i for i, k in enumerate(ranking["bertalenta"])})
-    require(pool[["prioritas_kategori", "prioritas_bertalenta"]].notna().all().all(),
-            "Urutan kategori atau BERTALENTA belum lengkap.")
+    require(pool["prioritas_kategori"].notna().all(), "Urutan kategori belum lengkap.")
+    pool["prioritas_sertifikat"] = -pool["jumlah_sertifikat"].where(pool["layer"].eq(3), 0)
     tie_columns = {"usia": "usia_urut", "nama": "nama_urut", "nip": "nip"}
-    pool = pool.sort_values(["prioritas_kategori", "prioritas_bertalenta",
+    pool = pool.sort_values(["prioritas_kategori", "layer", "prioritas_sertifikat",
                              *[tie_columns[k] for k in ranking["tie_breakers"]]])
     chosen = []
     decisions = {}
@@ -61,7 +60,7 @@ def run_scenario(pegawai, capacity, gap, scenario, rules):
     return selected, audit, source, target
 
 
-def validate_scenario(selected, audit, source, target, rev1, scenario, rules, aliases):
+def validate_scenario(selected, audit, source, target, scenario, rules, aliases):
     origins = rules["threshold"]["kunci_kelompok"]
     destinations = rules["gap"]["kunci_tujuan"]
     counted_source = Counter(selected[origins].itertuples(index=False, name=None))
@@ -69,9 +68,12 @@ def validate_scenario(selected, audit, source, target, rev1, scenario, rules, al
     allowed = scenario["jenjang_kandidat"]
     restricted = selected.loc[selected["kategori"].eq("JF PU Formasi")
                               & selected["wilayah_formasi_khusus"].ne("")]
+    pool = audit.loc[audit["urutan_ranking"].notna()]
     checks = {
-        "NIP unik pada input dan hasil": audit["nip"].is_unique and rev1["nip"].is_unique and selected["nip"].is_unique,
-        "NIP Rev1 tidak diambil kembali": not selected["nip"].isin(rev1["nip"]).any(),
+        "NIP unik pada input dan hasil": audit["nip"].is_unique and selected["nip"].is_unique,
+        "Pool dan hasil hanya PNS": pool["status_std"].eq("PNS").all() and selected["status_std"].eq("PNS").all(),
+        "Pool dan hasil memiliki layer valid": pool["layer"].isin([1, 2, 3]).all()
+        and selected["layer"].isin([1, 2, 3]).all(),
         "Di dalam threshold dan potensi kelompok asal": (
             source["diambil"].le(source["maksimal_potensi"]).all()
             and source["maksimal_potensi"].le(source["threshold"]).all()
@@ -82,9 +84,10 @@ def validate_scenario(selected, audit, source, target, rev1, scenario, rules, al
             counted_source[key] == amount for key, amount in source.set_index(origins)["diambil"].items()),
         "Rekap GAP sesuai NIP terambil": all(
             counted_target[key] == amount for key, amount in target.set_index(destinations)["diambil"].items()),
-        "Bezetting mencakup semua NIP Rev1": target["bezetting"].sum() == len(rev1),
+        "GAP awal sesuai kebutuhan dan EKSITING KAMUS": target["gap_awal"].eq(
+            (target["kebutuhan"] - target["bezetting"]).clip(lower=0)).all(),
         "Tujuan sama dengan wilayah asal terpetakan": (
-            selected["provinsi_asal"].str.upper().str.split().str.join(" ").replace(aliases)
+            normalize(selected["provinsi_asal"]).replace(aliases)
             .eq(selected["wilayah_tujuan"]).all()),
         "Jenjang hasil sesuai skenario": allowed is None or selected["jenjang"].isin(allowed).all(),
         "Formasi khusus sesuai wilayah tujuan": (

@@ -34,7 +34,15 @@ def load_config(path):
     require(len(workbooks) == len(set(workbooks)) and all(
         re.fullmatch(r"[A-Za-z0-9_-]+\.xlsx", name) for name in workbooks
     ), "Nama workbook skenario harus unik dan aman.")
-    proportion = config["rules"]["threshold"]["proporsi"]
+    rules = config["rules"]
+    eligibility = rules["eligibility"]
+    require(norm(eligibility["status"]) == "PNS"
+            and {norm(value) for value in eligibility["status_eksisting"]} == {"PNS", "PPPK"},
+            "Status kandidat harus PNS dan eksisting asal harus mencakup PNS serta PPPK.")
+    certs = rules["sertifikat"]["kolom"]
+    require(len(certs) == 4 and set(certs) == {"pnt", "snt", "bnt", "pbj"},
+            "Jenis sertifikat harus PNT, SNT, BNT, dan PBJ.")
+    proportion = rules["threshold"]["proporsi"]
     require(type(proportion) in (float, int) and 0 <= proportion <= 1,
             "Proporsi threshold harus antara 0 dan 1.")
     internal = config["outputs"]["internal"]
@@ -75,6 +83,11 @@ def read_frame(book, spec, label, positional=False):
                 f"Kolom wajib tidak lengkap pada {label}.")
         positions = {key: headings.index(norm(value)) for key, value in
                      {**required, **optional}.items() if norm(value) in headings}
+    if spec.get("expected_sections"):
+        section = next(sheet.iter_rows(min_row=spec["header_rows"][0], max_row=spec["header_rows"][0]))
+        require(all(norm(section[positions[key]].value) == norm(value)
+                    for key, value in spec["expected_sections"].items()),
+                f"Header bagian kamus tidak sesuai konfigurasi pada {label}.")
     rows = []
     for number, row in enumerate(sheet.iter_rows(min_row=header + 1), header + 1):
         if all(row[i].value in (None, "") for i in positions.values()):
@@ -102,6 +115,16 @@ def read_sources(specs, root):
     hashes = {key: checksum(path) for key, path in paths.items()}
     frames = {}
     for key, path in paths.items():
+        if key == "klasifikasi_jf":
+            mapping = pd.read_csv(path, dtype=str, keep_default_na=False)
+            require(list(mapping) == ["jabatan_lengkap", "jenis_jf"],
+                    "Skema referensi klasifikasi JF tidak valid.")
+            mapping["jabatan_lengkap"] = normalize(mapping["jabatan_lengkap"])
+            require(mapping["jabatan_lengkap"].ne("").all() and mapping["jabatan_lengkap"].is_unique
+                    and mapping["jenis_jf"].isin(["JF PU", "JF Non PU"]).all(),
+                    "Nomenklatur kosong, duplikat, atau jenis JF tidak valid pada referensi.")
+            frames[key] = mapping.set_index("jabatan_lengkap")["jenis_jf"].to_dict()
+            continue
         book = load_workbook(path, read_only=True, data_only=True)
         try:
             if key == "kamus":

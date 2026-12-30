@@ -7,7 +7,6 @@ import sys
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from openpyxl import load_workbook
 import yaml
 
 from src.capacity import gap_table, source_capacity
@@ -21,83 +20,86 @@ def run(config_path):
     root = config_path.parent
     config_hash = checksum(config_path)
     config = load_config(config_path)
-    frames, paths, hashes = read_sources(config["sources"], root)
+    specs = {key: config["sources"][key] for key in ("pegawai", "kamus", "klasifikasi_jf")}
+    frames, paths, hashes = read_sources(specs, root)
     rules = config["rules"]
     demand, regions, aliases, formations = make_references(frames["jf"], frames["balai"], rules)
-    rev = frames["bezetting_bpps"]
-    pegawai = prepare_talent(frames["pegawai"], set(rev["nip"]), rules, regions, aliases, formations)
+    pegawai = prepare_talent(frames["pegawai"], frames["klasifikasi_jf"], rules, regions, aliases, formations)
     source = source_capacity(pegawai, rules["threshold"])
-    gap, labels, missing_balai = gap_table(demand, rev, rules, regions, aliases)
-    require(source["eksisting_aktif"].sum() == (pegawai["dalam_eksisting"] & ~pegawai["dalam_rev1"]).sum(),
-            "Eksisting aktif tidak terekonsiliasi.")
-    require(set(config["outputs"]["reference_sheets"].values()) == {"Jumlah Perjabatan", "Nama-nama"},
-            "Nama sheet referensi hijau tidak sesuai format workbook.")
+    gap = gap_table(demand)
+    in_scope = pegawai.loc[pegawai["dalam_eksisting"]]
+    require(source["eksisting"].sum() == len(in_scope), "Eksisting asal tidak terekonsiliasi.")
     out = config["outputs"]
     folder = root / out["root"] / config["period"]
     folder.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
     run_folder = folder / f'{now:%Y%m%dT%H%M%S%fZ}-{uuid4().hex[:8]}'
     common = {
-        "pegawai_sumber": len(pegawai), "bezetting_rev1": len(rev),
-        "nip_cocok_rev1_dan_pegawai": int(pegawai["dalam_rev1"].sum()),
-        "rev1_tanpa_balai_penugasan": missing_balai,
-        "eksisting_awal_balai": int(source["eksisting_awal"].sum()),
-        "nip_rev1_dikeluarkan_dari_eksisting": int(source["nip_rev1"].sum()),
-        "eksisting_aktif_balai": int(source["eksisting_aktif"].sum()),
+        "pegawai_sumber": len(pegawai),
+        "pegawai_pns": int(pegawai["status_std"].eq("PNS").sum()),
+        "pegawai_pppk": int(pegawai["status_std"].eq("PPPK").sum()),
+        "pns_balai": int(source["eksisting_pns"].sum()),
+        "pppk_balai": int(source["eksisting_pppk"].sum()),
+        "eksisting_balai": int(source["eksisting"].sum()),
+        "eksisting_jenis_jf_belum_terpetakan": int(in_scope["jenis_jf"].eq("").sum()),
         "threshold": int(source["threshold"].sum()), "kebutuhan": int(gap["kebutuhan"].sum()),
-        "gap_awal": int(gap["gap_awal"].sum()),
+        "bezetting": int(gap["bezetting"].sum()), "gap_awal": int(gap["gap_awal"].sum()),
     }
     manifest = {
         "periode": config["period"], "waktu_utc": now.isoformat(),
         "konfigurasi_sha256": config_hash,
-        "input": {key: {"path": config["sources"][key]["path"], "sha256": value}
-                  for key, value in hashes.items()},
+        "input": {key: {"path": specs[key]["path"], "sha256": value} for key, value in hashes.items()},
         "bersama": common, "skenario": {},
     }
 
-    template = load_workbook(paths["bezetting_bpps"], data_only=True)
-    try:
-        require(set(out["reference_sheets"].values()).issubset(template.sheetnames),
-                "Workbook referensi Rev1 tidak memiliki kedua sheet hijau.")
-        with TemporaryDirectory(prefix=".bpps-", dir=folder) as temporary:
-            staging = Path(temporary) / "run"
-            staging.mkdir(mode=0o700)
-            internal = staging / out["internal"]
-            internal.mkdir(mode=0o700)
-            for key, scenario in config["scenarios"].items():
-                result = run_scenario(pegawai, source, gap, scenario, rules)
-                selected, audit, origin, target = result
-                checks = validate_scenario(*result, rev, scenario, rules, aliases)
-                require(origin["threshold"].equals(source["threshold"])
-                        and target["gap_awal"].equals(gap["gap_awal"]),
-                        "Threshold atau GAP awal berubah antar skenario.")
-                checks["GAP awal dan threshold sama pada kedua skenario"] = True
-                metrics = {
-                    "talenta": int(origin["talenta"].sum()),
-                    "maksimal_potensi": int(origin["maksimal_potensi"].sum()),
-                    "diambil": len(selected), "sisa_gap": int(target["sisa_gap"].sum()),
-                }
-                path = internal / scenario["workbook"]
-                write_workbook(path, template, config, *result, checks, {**common, **metrics}, labels)
-                path.chmod(0o600)
-                validate_workbook(path, config, selected)
-                manifest["skenario"][key] = {
-                    **metrics,
-                    "diambil_per_jenis_jf": selected["jenis_jf"].value_counts().to_dict(),
-                    "alasan_audit": audit["keputusan"].value_counts().to_dict(),
-                    "workbook": str(path.relative_to(staging)),
-                    "validasi": [*checks, "Baca ulang workbook dan rekonsiliasi sheet"],
-                }
-            require(all(checksum(paths[key]) == value for key, value in hashes.items())
-                    and checksum(config_path) == config_hash,
-                    "Input atau konfigurasi berubah saat pipeline berjalan.")
-            manifest["checksum_input_terverifikasi"] = True
-            (staging / "ringkasan_proses.json").write_text(
-                json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-            )
-            staging.rename(run_folder)
-    finally:
-        template.close()
+    with TemporaryDirectory(prefix=".bpps-", dir=folder) as temporary:
+        staging = Path(temporary) / "run"
+        staging.mkdir(mode=0o700)
+        internal = staging / out["internal"]
+        internal.mkdir(mode=0o700)
+        for key, scenario in config["scenarios"].items():
+            result = run_scenario(pegawai, source, gap, scenario, rules)
+            selected, audit, origin, target = result
+            checks = validate_scenario(*result, scenario, rules, aliases)
+            require(origin["threshold"].equals(source["threshold"])
+                    and target["gap_awal"].equals(gap["gap_awal"]),
+                    "Threshold atau GAP awal berubah antar skenario.")
+            checks["GAP Awal dan Batas Pengambilan sama pada kedua skenario"] = True
+            metrics = {
+                "talenta": int(origin["talenta"].sum()),
+                "maksimal_potensi": int(origin["maksimal_potensi"].sum()),
+                "diambil": len(selected), "sisa_gap": int(target["sisa_gap"].sum()),
+            }
+            path = internal / scenario["workbook"]
+            write_workbook(path, config, *result, checks, {**common, **metrics})
+            path.chmod(0o600)
+            validate_workbook(path, config, selected, target, audit, scenario, aliases)
+            pool = audit.loc[audit["urutan_ranking"].notna()]
+            candidate_labels = pool["label_bertalenta"]
+            known_labels = rules["ranking"]["bertalenta"]
+            manifest["skenario"][key] = {
+                **metrics,
+                "kandidat_per_layer": {str(layer): int(pool["layer"].eq(layer).sum()) for layer in (1, 2, 3)},
+                "diambil_per_layer": {str(layer): int(selected["layer"].eq(layer).sum()) for layer in (1, 2, 3)},
+                "kandidat_layer_1_skp_tidak_tersedia": int(pool["konfirmasi_skp"].sum()),
+                "diambil_layer_1_skp_tidak_tersedia": int(selected["konfirmasi_skp"].sum()),
+                "audit_bertalenta_kandidat": {
+                    "kosong": int(candidate_labels.eq("").sum()),
+                    "tak_dikenal": int((candidate_labels.ne("") & ~candidate_labels.isin(known_labels)).sum()),
+                },
+                "diambil_per_jenis_jf": selected["jenis_jf"].value_counts().to_dict(),
+                "alasan_audit": audit["keputusan"].value_counts().to_dict(),
+                "workbook": str(path.relative_to(staging)),
+                "validasi": [*checks, "Rekonsiliasi antarsheet, Rekap Layer, dan Panduan Kolom"],
+            }
+        require(all(checksum(paths[key]) == value for key, value in hashes.items())
+                and checksum(config_path) == config_hash,
+                "Input atau konfigurasi berubah saat pipeline berjalan.")
+        manifest["checksum_input_terverifikasi"] = True
+        (staging / "ringkasan_proses.json").write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        staging.rename(run_folder)
     return run_folder.relative_to(root), manifest
 
 
