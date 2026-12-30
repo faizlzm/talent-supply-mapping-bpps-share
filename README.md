@@ -1,130 +1,190 @@
-# Talent Supply Mapping BPPS
+# Talent Supply Mapping BPPS Revisi 2
 
-Proyek ini memetakan ketersediaan talenta pegawai Balai Kementerian PU untuk mendukung pembahasan kebutuhan BPPS. Cakupannya meliputi Ditjen Sumber Daya Air, Bina Marga, Cipta Karya, dan Bina Konstruksi. Ketentuan data, analisis, dan persetujuan setiap tahap tercantum di [AGENTS.md](AGENTS.md).
+## 1. Project Overview
 
-## Pipeline reusable BPPS
+Pipeline ini memetakan pasokan talenta dari Balai Kementerian PU dan menyimulasikan pemenuhan kekurangan pegawai (GAP) BPPS. Hasilnya mendukung peninjauan administratif. Keputusan resmi penempatan dan mutasi berada di luar pipeline.
 
-Gunakan environment `bpps-talent` dari akar proyek.
+Satu eksekusi menghasilkan simulasi **seluruh jenjang** dan **Ahli Pertama/Terampil** dari tiga workbook Excel yang disediakan secara lokal. Ketentuan proyek tercantum di [AGENTS.md](AGENTS.md).
 
-```bash
-conda activate bpps-talent
-python main.py --config config.yaml
+## 2. Business Rules
+
+1. **Cakupan dan kelayakan.** Pool mencakup PNS berjabatan fungsional pada unit kerja berawalan `BALAI` di Ditjen SDA, Bina Marga, Cipta Karya, dan Bina Konstruksi. Kandidat harus bergolongan III/a–III/d, berpredikat SKP Sangat Baik, dan memiliki wilayah, jenjang, jenis JF, serta atribut ranking yang valid. Golongan kosong dan atribut ranking yang tidak valid dicatat dalam audit dan dikeluarkan dari pool. Pipeline menyaring berdasarkan predikat SKP. Kelengkapan SKP dan pengiriman ke BKN bersifat informatif. Rangkap perbendaharaan tetap boleh masuk pool dan ditandai berdasarkan teks sumber.
+2. **Formasi dan prioritas.** Nomenklatur lengkap beserta jenjang dicocokkan persis setelah normalisasi kapitalisasi dan spasi. Urutan kategori adalah **JF PU Formasi → JF Non PU Formasi → JF PU Non Formasi**. JF Non PU Non Formasi dan konflik jenis JF dikeluarkan dari pool. Nomenklatur tanpa padanan dicatat dalam audit. JF PU tanpa padanan dapat masuk kategori Non Formasi jika memenuhi syarat lain. Padanan akhiran `PELAKSANA LANJUTAN` menjadi `MAHIR` berlaku dalam penentuan jenjang. Dalam tiap kategori, urutannya adalah `BERTALENTA = YA` sebelum `TIDAK`, usia termuda, nama A–Z, lalu NIP teks sebagai pembeda terakhir. Usia berfungsi sebagai kunci urutan administratif.
+3. **Wilayah.** Tujuan BPPS mengikuti wilayah asal yang dipetakan lewat KAMUS. Sulawesi Utara dan Gorontalo digabung sebagai `SULAWESI UTARA - GORONTALO`. Formasi **Analis Pembiayaan Infrastruktur Pekerjaan Umum dan Perumahan Ahli Muda** dan **Ahli Pertama** berlaku hanya untuk DKI Jakarta sesuai catatan pada sheet `JF`. Di luar DKI Jakarta, kedua nomenklatur masuk kategori JF PU Non Formasi bila jenis JF sesuai, dengan catatan audit. Atribut Balai dan provinsi asal dicatat terpisah dari wilayah dan Balai tujuan.
+4. **Eksisting dan kapasitas asal.** Eksisting awal menghitung PNS berjabatan fungsional sebelum filter golongan, SKP, dan ranking. Kelompoknya terdiri atas Unor asal, Balai asal, nomenklatur lengkap, dan jenjang. Pegawai yang cocok dengan Rev1 dikeluarkan dari eksisting aktif dan pool tambahan. Per kelompok, `threshold = FLOOR(0,50 × eksisting aktif)` dan `maksimal potensi = MIN(threshold, jumlah kandidat skenario)`. Kandidat lintas wilayah dalam satu kelompok memakai kapasitas asal yang sama.
+5. **Bezetting dan pemenuhan GAP.** Bezetting aktual dihitung dari NIP unik Rev1 berdasarkan provinsi penugasan yang dipetakan dan jenis JF. Baris dengan Balai Penugasan kosong tetap dihitung bila wilayah dan jenis JF valid. Pada tiap kombinasi wilayah dan jenis JF, `GAP awal = MAX(0, kebutuhan BPPS − bezetting Rev1)`. Kandidat diproses dalam satu urutan untuk semua Unor dan hanya dapat diambil sekali per skenario, selama kapasitas asal dan sisa GAP wilayah serta jenis JF yang sesuai masih tersedia. Pipeline menerapkan aturan seragam untuk semua Unor tanpa alokasi proporsional.
+6. **Skenario independen.** Keduanya memakai kebutuhan, bezetting, GAP awal, dan threshold yang sama, dengan saldo kapasitas dan GAP terpisah. Pembatasan Ahli Pertama/Terampil hanya menyaring kandidat skenario tersebut.
+
+## 3. Data Pipeline Architecture
+
+```mermaid
+flowchart TD
+    C["config.yaml"] --> I["Baca Excel, validasi skema dan hitung checksum"]
+    P["Workbook pegawai"] --> I
+    K["KAMUS"] --> I
+    R["Rev1"] --> I
+    I --> M["Petakan wilayah dan formasi, saring kandidat"]
+    M --> A["Hitung eksisting aktif dan threshold asal"]
+    I --> G["Hitung bezetting dan GAP awal per wilayah dan jenis JF"]
+    M --> S["Pool kandidat per skenario"]
+    A --> S
+    G --> S
+    S --> X["Seluruh jenjang"]
+    S --> Y["Ahli Pertama / Terampil"]
+    X --> V["Urutkan, alokasikan, dan validasi setiap skenario"]
+    Y --> V
+    V --> W["Tulis dan baca ulang workbook setiap skenario"]
+    W --> O["Simpan workbook internal dan ringkasan_proses.json"]
 ```
 
-### Memakai snapshot baru
+## 4. Project Structure
 
-1. Siapkan Python 3.11 atau lebih baru dalam environment `bpps-talent`. Instal dependensi dengan `python -m pip install -r requirements.txt`.
-2. Letakkan workbook pegawai terbaru, KAMUS, dan Rev1 aktual pada penyimpanan lokal berakses terbatas. Pastikan kolom NIP berupa teks 18 digit dan unik pada masing-masing sumber pegawai dan Rev1.
-3. Ubah `period`, `path`, `sheet`, serta letak header atau nama kolom yang berbeda pada [config.yaml](config.yaml). Sesuaikan `rules.threshold.proporsi` hanya bila kebijakan threshold berubah. Pastikan label jenis JF, wilayah, dan kebutuhan pada KAMUS sesuai konfigurasi. Workbook Rev1 tetap perlu memiliki kedua sheet referensi hijau dengan susunan kolom yang didokumentasikan.
-4. Jalankan `python main.py --config config.yaml`. Gunakan `ringkasan_proses.json` untuk memeriksa checksum input, jumlah agregat dan status validasi. Setiap run mendapat direktori baru di `outputs/pipeline/<periode>/<run>/`.
-5. Buka dua workbook pada subdirektori `internal/` untuk peninjauan berwenang. Periksa `Audit Kandidat` dan `Validasi` sebelum membagikan rekap agregat. Workbook internal memuat identitas pegawai.
+| Berkas atau direktori | Fungsi |
+|---|---|
+| [AGENTS.md](AGENTS.md) | Ketentuan bisnis, validasi, dan privasi proyek. |
+| [config.yaml](config.yaml) | Snapshot, pemetaan sumber, aturan, skenario, dan pengaturan keluaran. |
+| [requirements.txt](requirements.txt) | Dependensi Python untuk pipeline, pengujian, dan pelaporan. |
+| [main.py](main.py) | CLI yang mengorkestrasi pembacaan, dua simulasi, validasi, dan penyimpanan run. |
+| [src/\_\_init\_\_.py](src/__init__.py) | Penanda paket modul pipeline. |
+| [src/sources.py](src/sources.py) | Memuat konfigurasi, memvalidasi skema Excel dan NIP, serta menghitung checksum. |
+| [src/talent.py](src/talent.py) | Memetakan wilayah, formasi, dan jenjang serta menyaring kandidat dan mencatat alasan eksklusi. |
+| [src/capacity.py](src/capacity.py) | Menghitung eksisting, threshold asal, bezetting, dan GAP awal. |
+| [src/fulfillment.py](src/fulfillment.py) | Memeringkat kandidat, menjalankan pengambilan, dan memvalidasi batas skenario. |
+| [src/reporting.py](src/reporting.py) | Menulis workbook skenario dan membacanya kembali untuk rekonsiliasi. |
+| [src/verification.py](src/verification.py) | Menghitung ulang metrik dari workbook dan memeriksa format, saldo, serta konsistensi antar-sheet. |
+| [src/final_reporting.py](src/final_reporting.py) | Membuat laporan validasi, laporan analisis, presentasi, dan diagram agregat untuk validasi akhir. |
+| [tests/](tests/) | Fixture sintetis di `conftest.py`, uji skema di `test_sources.py`, uji aturan bisnis di `test_business.py`, serta uji integrasi dan regresi di `test_pipeline.py`. |
 
-### Pengujian dan keluaran agregat
+## 5. Installation & Quick Start
 
-Jalankan `python -m pytest tests/ -q` pada environment yang sama. Uji sintetis memakai direktori sementara. Uji regresi Tahap 2 berlaku pada tiga checksum snapshot awal dan dilewati jika snapshot diganti.
-
-- [Diagram pipeline](outputs/visualizations/Data_Pipeline_BPPS_Rev2.png)
-- [Laporan validasi dan unit testing](outputs/reports/Laporan_Validasi_dan_Unit_Testing_BPPS_Rev2.md)
-- [Laporan analisis Revisi 2](outputs/reports/Laporan_Analisis_Talent_Supply_BPPS_Rev2.docx)
-- [Presentasi perbandingan skenario](outputs/reports/Presentasi_Talent_Supply_BPPS_Rev2.pptx)
-
-Untuk membuat ulang artefak Revisi 2 dari snapshot yang sama, hasilkan JUnit dengan `python -m pytest tests/ -q --junitxml=/tmp/bpps-tests.xml` lalu jalankan perintah berikut. Isi dua variabel direktori dengan direktori run yang telah dibuat, pada level yang memuat `ringkasan_proses.json`.
+Siapkan Git dan Conda, lalu jalankan dari terminal.
 
 ```bash
+git clone https://github.com/faizlzm/talent-supply-mapping-bpps-share.git
+cd talent-supply-mapping-bpps-share
+conda create -n bpps-talent python=3.12
+conda activate bpps-talent
+python -m pip install -r requirements.txt
+mkdir -p data/raw
+```
+
+1. Salin tiga workbook dari penyimpanan berakses terbatas ke `data/raw/`.
+2. Buka [config.yaml](config.yaml) dan cocokkan ketiga nilai `sources.*.path`, nama sheet, header, dan pemetaan kolom dengan workbook yang tersedia.
+3. Jalankan pipeline dan pengujian dari akar repository.
+
+```bash
+python main.py --config config.yaml
+python -m pytest tests/ -q
+```
+
+Buka `ringkasan_proses.json` dan dua workbook skenario di direktori run yang dicetak CLI, di bawah `outputs/pipeline/<periode>/<run>/`. Langkah pembuatan laporan final tersedia di bagian Running the Pipeline. Uji sintetis dapat dijalankan segera setelah instalasi, sebelum workbook lokal disiapkan.
+
+## 6. Input Dataset Requirements
+
+| Sumber di konfigurasi | Sheet dan persyaratan |
+|---|---|
+| `sources.pegawai` | `Terpilih`, header baris 1 secara default. Menyediakan identitas, status, golongan, nomenklatur lengkap, jenis dan kategori jabatan, Unor, Balai, provinsi asal, SKP, usia, Bertalenta, dan jabatan rangkap. Gunakan `columns` untuk daftar wajib dan `optional_columns` untuk atribut pelengkap. |
+| `sources.kamus` | `JF` memakai kolom A untuk JF PU, B untuk catatan wilayah formasi khusus, dan D untuk JF Non PU. `BALAI` memakai dua baris header dengan wilayah di A dan kebutuhan JF PU serta JF Non PU di B dan C. Wilayah dan nomenklatur harus unik pada daftar masing-masing. Kebutuhan harus berupa bilangan bulat nonnegatif. Kolom eksisting historis berada di luar perhitungan bezetting. |
+| `sources.bezetting_bpps` | `Nama-nama` menjadi sumber bezetting aktual. Jenis JF dan provinsi penugasan harus dapat dipetakan. Rev1 juga menjadi template keluaran. Pertahankan kedua sheet hijau `Nama-nama` dan `Jumlah Perjabatan`, termasuk susunan lengkap header pada baris 1 dan gaya template. Daftar header tersedia pada [uji integrasi](tests/test_pipeline.py). |
+
+Pada workbook pegawai dan Rev1, simpan kolom NIP sebagai **teks 18 digit** yang unik pada masing-masing sumber. Isi kolom yang dipakai dengan nilai Excel yang terbaca dan bebas dari error Excel. Jika memakai formula, pastikan hasil terakhir tersimpan di workbook karena pembacaan memakai nilai yang tersimpan.
+
+## 7. Configuration
+
+Semua jalur relatif dihitung dari direktori yang memuat file konfigurasi.
+
+| Kunci | Pengaturan |
+|---|---|
+| `version`, `environment`, `period` | Skema yang didukung adalah versi `1`. Gunakan environment `bpps-talent` dan label periode berisi huruf, angka, garis bawah, atau tanda hubung. |
+| `sources` | Jalur tiga workbook, nama sheet, baris header, dan kolom. Workbook pegawai dan Rev1 memakai nama header. KAMUS memakai posisi kolom Excel dan memeriksa label yang ditentukan di `expected_headers`. |
+| `rules` | Cakupan, label jenis JF, ranking, jenjang, alias wilayah, proporsi threshold, serta kunci asal dan tujuan. Pertahankan aturan baseline saat mengganti snapshot, kecuali ada perubahan kebijakan yang disetujui. |
+| `scenarios` | `seluruh_jenjang` memakai `jenjang_kandidat: null`. `ahli_pertama_terampil` membatasi kandidat pada `AHLI PERTAMA` dan `TERAMPIL`. Nama workbook harus berbeda. |
+| `outputs` | Akar hasil default `outputs/pipeline`, subdirektori `internal`, dan nama kedua sheet referensi Rev1. |
+
+## 8. Running the Pipeline
+
+Dari akar repository dengan environment aktif, jalankan `python main.py --config config.yaml`. Gunakan argumen `--config` untuk memilih konfigurasi snapshot. Setelah validasi lulus, CLI mencetak lokasi run dan metrik setiap skenario. Jika validasi gagal, lihat pesan terminal dan periksa input atau konfigurasi sebelum menjalankan ulang. Setiap run yang berhasil mendapat direktori baru.
+
+### Laporan validasi akhir
+
+Untuk mereproduksi artefak validasi akhir snapshot awal, gunakan dua direktori run yang memuat `ringkasan_proses.json`. Pelaporan memeriksa bahwa checksum ketiga sumber cocok dengan masing-masing run, hasil kedua run sama, dan seluruh tes pada JUnit lulus. Tetapkan `BPPS_RUN_TAHAP2` dan `BPPS_RUN_FINAL` ke jalur kedua direktori sebelum menjalankan perintah berikut.
+
+```bash
+python -m pytest tests/ -q --junitxml=/tmp/bpps-tests.xml
 python -m src.final_reporting --config config.yaml \
-  --run "$BPPS_RUN_FINAL" --tahap2 "$BPPS_RUN_TAHAP2" \
+  --tahap2 "$BPPS_RUN_TAHAP2" --run "$BPPS_RUN_FINAL" \
   --junit /tmp/bpps-tests.xml
 ```
 
+## 9. Output Structure
 
-Kedua skenario memakai eksisting aktif, threshold, kebutuhan, bezetting Rev1, dan GAP awal yang sama. Pembatasan Ahli Pertama/Terampil berlaku pada pool kandidat Versi B. NIP Rev1 keluar dari eksisting aktif dan pool tambahan. Pengambilan hanya menggunakan GAP BPPS wilayah asal dan jenis JF yang sama dengan kandidat.
+Dengan pengaturan default, pipeline utama menghasilkan struktur berikut.
 
-Sheet hijau memakai susunan kolom dan gaya Rev1. `Nama-nama` menampilkan kandidat tambahan yang terambil. Kolom tanpa sumber eksplisit dibiarkan kosong, termasuk total sertifikat. `POTENSI PERBENDAHARAAN` merupakan penanda indikasi dari teks rangkap. Kolom `SUMBER` menampilkan predikat SKP yang dipakai saat penyaringan. Nilai sumber dan alasan keputusan tersedia pada `Audit Kandidat`.
+```text
+outputs/pipeline/<periode>/<run>/
+├── ringkasan_proses.json
+└── internal/
+    ├── Talent_Supply_BPPS_Semua_Jenjang.xlsx
+    └── Talent_Supply_BPPS_Pertama_Terampil.xlsx
+```
 
-[Laporan Project Preparation](outputs/reports/08_project_preparation_reusable_pipeline.md) mencatat audit awal. Bagian berikut mendokumentasikan alur notebook historis.
+`ringkasan_proses.json` mencatat waktu UTC, checksum konfigurasi dan input, jalur sumber, metrik bersama dan per skenario, ringkasan alasan audit, serta hasil validasi. Kedua workbook memiliki delapan sheet yang sama.
 
-## Sumber data
-
-| Sumber | Peran |
+| Sheet | Isi |
 |---|---|
-| `data/raw/pegawai-terpilih-2026-12-29.xlsx` | Sumber utama informasi pegawai. |
-| `data/raw/KAMUS.xlsx` | Sheet `JF` untuk nomenklatur formasi dan sheet `BALAI` untuk wilayah dan kebutuhan BPPS. |
-| `data/raw/Rev1_Nama-nama Penugasan BPPS.xlsx` | Sheet `Nama-nama` untuk bezetting BPPS. |
-| `references/Proposal_Implementasi_Talent_Supply_Mapping_BPPS.docx` | Rancangan implementasi dan baseline eksplorasi historis. |
+| `Rekap BPPS` | Kebutuhan, bezetting, GAP awal, pengambilan, dan sisa GAP per wilayah serta jenis JF. |
+| `Potensi per Unor` | Eksisting aktif, threshold, jumlah kandidat, dan maksimal potensi per Unor asal. |
+| `Pengambilan per Unor` | Maksimal potensi dan jumlah terambil per Unor asal. |
+| `Threshold Balai Asal` | Eksisting awal, jumlah kecocokan Rev1, eksisting aktif, threshold, kandidat, potensi, pengambilan, dan sisa potensi per kelompok asal. |
+| `Jumlah Perjabatan` | Rekap pengambilan menurut wilayah tujuan, Unor, Balai asal, dan jabatan dalam format Rev1. |
+| `Nama-nama` | Daftar kandidat tambahan yang terambil dalam format Rev1. Balai tujuan diisi bila Rev1 memberi satu label Balai yang unik untuk wilayah tersebut. |
+| `Audit Kandidat` | Jejak baris sumber, atribut asal, kecocokan Rev1, catatan pemetaan dan penyaringan, ranking, serta keputusan per pegawai. |
+| `Validasi` | Pemeriksaan yang lulus dan metrik proses. |
 
-## Reproduksi dari Git
+Modul pelaporan akhir menghasilkan berkas berikut di jalur tetap. Eksekusi ulang dapat menimpa laporan dengan nama yang sama.
 
-Gunakan sumber pegawai dan workbook beridentitas dari penyimpanan internal yang berakses terbatas. Aturan [.gitignore](.gitignore) mencakup sumber lokal dan hasil beridentitas. Git tetap menyimpan versi yang sudah ada di riwayat. Periksa status pelacakan serta akses repositori sebelum membagikannya.
+| Keluaran | Isi |
+|---|---|
+| `outputs/reports/Laporan_Validasi_dan_Unit_Testing_BPPS_Rev2.md` | Rekap JUnit, regresi, reusability, dan pemeriksaan workbook. |
+| `outputs/reports/Laporan_Analisis_Talent_Supply_BPPS_Rev2.docx` | Analisis pasokan talenta, GAP, dan perbandingan skenario. |
+| `outputs/reports/Presentasi_Talent_Supply_BPPS_Rev2.pptx` | Ringkasan analisis dan perbandingan skenario untuk presentasi. |
+| `outputs/visualizations/Data_Pipeline_BPPS_Rev2.png` | Diagram agregat hasil validasi akhir. Diagram alur untuk pembaca repository tersedia langsung dalam README. |
 
-Untuk menghitung ulang EDA historis dari workbook internal yang diperlukan, gunakan environment `bpps-talent` dan jalankan Tahap 6:
+## 10. Analysis Results & Benchmark
 
-```bash
-conda run -n bpps-talent jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=180 notebooks/06_talent_analysis.ipynb
-```
+Snapshot awal **29 Desember 2026** memiliki **bezetting 1.738** dan **GAP awal 1.993** pada kedua skenario.
 
-Tahap 6 memerlukan `data/processed/pegawai_ranked.xlsx`, workbook tahap sebelumnya, dan `data/raw/KAMUS.xlsx`. Berkas tersebut hanya tersedia bagi pengguna yang berwenang. Menjalankan Tahap 1–5 memerlukan sumber pegawai `data/raw/pegawai-terpilih-2026-12-29.xlsx`, `data/raw/KAMUS.xlsx`, proposal, referensi historis, dan output antar tahap. Letakkan sumber dengan nama dan struktur tersebut pada clone lokal sebelum menjalankan tahap terkait. Pertahankan NIP sebagai teks dan jangan mengunggah sumber atau workbook internal ke repository publik.
+| Skenario | Kandidat | Maksimal potensi | Terambil | Sisa GAP |
+|---|---:|---:|---:|---:|
+| Seluruh jenjang | 746 | 518 | 321 | 1.672 |
+| Ahli Pertama/Terampil | 404 | 310 | 249 | 1.744 |
 
-Untuk demonstrasi kepada pimpinan tanpa akses data individual, gunakan workbook rekap dan laporan yang sudah dipublikasikan di bawah. Untuk reproduksi penuh, berikan sumber melalui penyimpanan internal berakses terbatas, lalu jalankan notebook berurutan dalam Conda `bpps-talent`.
+Kandidat adalah jumlah talenta yang memenuhi aturan skenario. Maksimal potensi adalah penjumlahan batas pengambilan per kelompok asal sebelum penerapan GAP tujuan. Angka di atas berasal dari laporan validasi Revisi 2 dan diperiksa oleh [uji regresi snapshot](tests/test_pipeline.py). Pipeline produksi menghitung kembali metrik dari input tiap run.
 
-## Menjalankan Tahap 1
-
-Jalankan perintah ini dari direktori utama proyek dengan environment Conda `bpps-talent` yang sudah tersedia.
-
-```bash
-conda run -n bpps-talent jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=180 notebooks/01_data_understanding.ipynb
-```
-
-Untuk menjalankan secara interaktif, aktifkan `bpps-talent`, jalankan `jupyter lab`, buka [notebook Tahap 1](notebooks/01_data_understanding.ipynb), pilih kernel Python dari environment tersebut, lalu jalankan semua sel. Notebook membaca file secara lokal melalui jalur relatif dan menyimpan rekap agregat di dalam notebook.
-
-[Laporan Tahap 1](outputs/reports/01_data_understanding_report.md) merangkum struktur sumber, validasi baseline, dan temuan yang perlu ditinjau.
-
-## Menjalankan Tahap 2
-
-Jalankan perintah ini dari direktori utama proyek dengan environment Conda `bpps-talent`.
+## 11. Unit Testing & Validation
 
 ```bash
-conda run -n bpps-talent jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=180 notebooks/02_data_cleaning.ipynb
+python -m pytest tests/ -q -rs
 ```
 
-Di JupyterLab, buka [notebook Tahap 2](notebooks/02_data_cleaning.ipynb) dengan kernel Python dari `bpps-talent`, lalu jalankan semua sel. Notebook membaca data secara lokal dan menulis ulang workbook hasil Tahap 2 setelah validasi. Berkas sumber diperiksa dengan checksum.
+| Lingkungan | Hasil |
+|---|---|
+| Validasi internal dengan snapshot awal | **38 passed** |
+| Repository share dengan sumber lokal kosong | **37 passed, 1 skipped** |
 
-Sheet `DATA_CLEANED` pada [pegawai_cleaned.xlsx](data/processed/pegawai_cleaned.xlsx) memuat kolom asli dan kolom turunan. Untuk membacanya dengan Pandas, gunakan `dtype={"NIP": "string"}` pada `pd.read_excel` agar tipe NIP tetap string. Workbook ini berisi informasi identitas dan digunakan di ruang kerja internal. [Laporan Tahap 2](outputs/reports/02_data_cleaning_report.md) berisi rekap agregat.
+`test_regression_current_snapshot` memeriksa ketiga file sumber. Tes memanggil `pytest.skip` jika salah satu file tidak tersedia atau checksum SHA-256 berbeda dari snapshot Tahap 2. Uji sintetis tetap berjalan pada clone baru dan saat mengganti snapshot. [Implementasi uji regresi](tests/test_pipeline.py)
 
-## Menjalankan Tahap 3
+Pengujian mencakup skema dan error Excel, NIP numerik atau duplikat, aturan penyaringan dan ranking, pemetaan wilayah dan formasi, batas kapasitas dan GAP, serta perubahan hasil saat input atau threshold berubah. Pipeline merekonsiliasi jumlah, memeriksa batas skenario, membaca kembali workbook, dan memverifikasi bahwa checksum input dan konfigurasi tetap sama selama run.
 
-Jalankan perintah ini dari direktori utama proyek dengan environment Conda `bpps-talent`.
+## 12. Using a New Dataset
 
-```bash
-conda run -n bpps-talent jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=180 notebooks/03_data_filtering.ipynb
-```
+1. Simpan snapshot baru di `data/raw/` dan pertahankan salinan sumber sebelumnya.
+2. Salin `config.yaml` ke konfigurasi baru pada akar repository. Perbarui `period` dan ketiga jalur sumber. Sesuaikan nama sheet, header, atau pemetaan kolom bila struktur sumber berubah. Pertahankan format kedua sheet referensi Rev1.
+3. Jalankan `python main.py --config config-baru.yaml` dan `python -m pytest tests/ -q -rs`. Ganti `config-baru.yaml` dengan nama file konfigurasi yang dibuat.
+4. Periksa metrik dan checksum di `ringkasan_proses.json`, lalu tinjau `Audit Kandidat`, `Threshold Balai Asal`, dan `Rekap BPPS` melalui akses berwenang. Evaluasi perubahan berdasarkan snapshot yang dipakai.
 
-Di JupyterLab, buka [notebook Tahap 3](notebooks/03_data_filtering.ipynb) dengan kernel Python dari `bpps-talent`, lalu jalankan semua sel. Notebook membaca `DATA_CLEANED` dan menulis ulang [pegawai_filtered.xlsx](data/processed/pegawai_filtered.xlsx) setelah validasi. Sheet `CANDIDATE_POOL` memuat pool JF awal. Sheet `EXCLUDED_DATA` mencatat alasan pertama per pegawai dan nomor baris asal pada `DATA_CLEANED`. Kedua sheet berisi informasi identitas untuk penggunaan internal.
+## 13. Data Privacy & Security
 
-[Laporan Tahap 3](outputs/reports/03_data_filtering_report.md) memuat hasil agregat, distribusi per Unor, serta label unit kerja yang perlu ditinjau.
-
-## Menjalankan Tahap 5
-
-Tahap ini memakai sheet `TALENT_POOL` pada [hasil Talent Mapping](data/processed/pegawai_mapped.xlsx). [Laporan Tahap 4](outputs/reports/04_talent_mapping_report.md) mendokumentasikan kategori, wilayah, dan catatan tinjauan yang diteruskan ke ranking.
-
-Jalankan perintah ini dari direktori utama proyek dengan environment Conda `bpps-talent`.
-
-```bash
-conda run -n bpps-talent jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=180 notebooks/05_talent_ranking.ipynb
-```
-
-Di JupyterLab, buka [notebook Tahap 5](notebooks/05_talent_ranking.ipynb) dengan kernel Python dari `bpps-talent`, lalu jalankan semua sel. Notebook memeriksa ulang nomenklatur dan jenjang terhadap `KAMUS.xlsx`, kemudian menulis [pegawai_ranked.xlsx](data/processed/pegawai_ranked.xlsx) setelah validasi. Sheet `RANKED_TALENT_POOL` berisi urutan administratif sementara untuk penggunaan internal. [Laporan Tahap 5](outputs/reports/05_talent_ranking_report.md) memuat validasi serta catatan konfirmasi secara agregat.
-
-## Menjalankan Tahap 6
-
-Jalankan perintah ini dari direktori proyek dengan Conda `bpps-talent`.
-
-```bash
-conda run -n bpps-talent jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=180 notebooks/06_talent_analysis.ipynb
-```
-
-[Notebook EDA](notebooks/06_talent_analysis.ipynb) menghasilkan [workbook ringkasan](outputs/excel/talent_analysis_summary.xlsx) dan tiga grafik PNG di `outputs/visualizations/`. Sheet `DATA_VIS_PS1`, `DATA_VIS_PS2`, dan `DATA_VIS_PS3` menyimpan tabel agregat untuk membuat kembali grafik di Excel. Rasio ketersediaan menggunakan jumlah pegawai Balai pada snapshot sumber sesuai cakupan organisasi Tahap 3. [Laporan Tahap 6](outputs/reports/06_eda_report.md) berisi temuan, definisi denominator, dan hasil validasi. Final Reporting dimulai setelah persetujuan Tahap 6.
-
-## Panduan untuk pimpinan
-
-[Panduan demonstrasi dan reproduksi](outputs/reports/Panduan_Demonstrasi_dan_Reproduksi_BPPS.md) mencantumkan file agregat untuk dikirim, cara menjalankan ulang analisis, kebutuhan file internal untuk reproduksi penuh, dan catatan konfirmasi yang masih terbuka.
-# talent-supply-mapping-bpps
+- Simpan workbook sumber dan seluruh keluaran `internal/` di penyimpanan lokal berakses terbatas. Kedua workbook skenario memuat identitas pegawai.
+- Gunakan data sintetis untuk demonstrasi dan pengujian. Bagikan hasil agregat setelah meninjau risiko identifikasi, termasuk jalur sumber dalam manifest. Pengiriman data mentah atau identitas ke layanan eksternal memerlukan izin.
+- Periksa berkas yang akan dilacak sebelum publikasi. [.gitignore](.gitignore) mengecualikan `data/raw/` dan `outputs/pipeline/` pada lokasi default. Jalur keluaran khusus dan laporan agregat perlu diperiksa tersendiri. Riwayat Git tetap menyimpan berkas yang pernah dicatat.
