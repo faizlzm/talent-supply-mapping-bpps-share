@@ -1,0 +1,11 @@
+pandas
+numpy
+openpyxl
+matplotlib
+seaborn
+jupyter
+ipykernel
+python-docx
+PyYAML
+pytest
+python-pptx

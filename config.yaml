@@ -1,0 +1,122 @@
+version: 1
+environment: bpps-talent
+period: "2026-12-29"
+
+# Jalur relatif terhadap akar proyek. Baris header dihitung mulai dari 1.
+sources:
+  pegawai:
+    path: data/raw/pegawai-terpilih-2026-12-29.xlsx
+    sheet: Terpilih
+    header_row: 1
+    columns:
+      nip: NIP
+      nama: NAMA LENGKAP
+      status: STATUS PEGAWAI
+      golongan: GOLONGAN
+      jabatan_lengkap: NAMA JABATAN
+      jenis_jabatan: JENIS JABATAN2
+      kategori_jf: KATEGORI
+      unor_asal: UNIT ORGANISASI
+      balai_asal: UNIT KERJA / SATUAN KERJA
+      provinsi_asal: PROPINSI
+      skp: SKP TAHUN LALU
+      usia: USIA
+      bertalenta: BERTALENTA
+      jabatan_rangkap: JABATAN RANGKAP
+    optional_columns:
+      pnt: SERTIFIKAT PNT
+      snt: SERTIFIKAT SNT
+      bnt: SERTIFIKAT BNT
+      pbj: SERTIFIKAT PBJ
+      pangkat: PANGKAT
+      tmt: TMT
+      tahun_masuk: Tahun Masuk
+  kamus:
+    path: data/raw/KAMUS.xlsx
+    jf:
+      sheet: JF
+      header_row: 1
+      expected_headers: {jf_pu: JF PU, jf_non_pu: NON JF PU}
+      columns:
+        jf_pu: A
+        catatan_wilayah: B
+        jf_non_pu: D
+    balai:
+      sheet: BALAI
+      header_rows: [1, 2]
+      expected_headers: {kebutuhan_jf_pu: JF PU, kebutuhan_jf_non_pu: NON JF PU}
+      columns:
+        wilayah: A
+        kebutuhan_jf_pu: B
+        kebutuhan_jf_non_pu: C
+  bezetting_bpps:
+    path: data/raw/Rev1_Nama-nama Penugasan BPPS.xlsx
+    sheet: Nama-nama
+    header_row: 1
+    columns:
+      nip: NIP
+      jabatan_lengkap: NAMA JABATAN
+      jenjang: JENJANG JABATAN
+      jenis_jf: TIPE
+      provinsi_tujuan: PROVINSI PENUGASAN
+      balai_tujuan: BALAI PENUGASAN
+
+rules:
+  eligibility:
+    status: PNS
+    unor:
+      - DIREKTORAT JENDERAL SUMBER DAYA AIR
+      - DIREKTORAT JENDERAL BINA MARGA
+      - DIREKTORAT JENDERAL CIPTA KARYA
+      - DIREKTORAT JENDERAL BINA KONSTRUKSI
+    # Awalan literal dari alur lama. Cakupan pengecualian menunggu konfirmasi.
+    awalan_unit_kerja: BALAI
+    golongan: [III/a, III/b, III/c, III/d]
+    predikat_skp: SANGAT BAIK
+    pemisah_skp: "||"
+    jenis_jabatan: JABATAN FUNGSIONAL
+  jenis_jf:
+    pegawai:
+      JF BIDANG PU: JF PU
+      JF BIDANG NON PU: JF Non PU
+    bezetting_bpps:
+      BIDANG PU: JF PU
+      NON BIDANG PU: JF Non PU
+  ranking:
+    kategori: [JF PU Formasi, JF Non PU Formasi, JF PU Non Formasi]
+    bertalenta: ["YA", "TIDAK"]
+    # Arah urutan peringkat setelah kategori dan Bertalenta.
+    tie_breakers: [usia, nama, nip]
+  jenjang:
+    suffix: [AHLI UTAMA, AHLI MADYA, AHLI MUDA, AHLI PERTAMA, PENYELIA, MAHIR, TERAMPIL, PEMULA]
+    # Padanan jenjang lama yang juga tercermin pada label Rev1.
+    alias_suffix:
+      PELAKSANA LANJUTAN: MAHIR
+  rangkap_perbendaharaan:
+    pola_indikasi: '^(?:KUASA PENGGUNA ANGGARAN|PEJABAT PEMBUAT KOMITMEN|PEJABAT PENANDATANGAN SURAT PERINTAH MEMBAYAR|BENDAHARA)\b'
+  wilayah:
+    alias:
+      SULAWESI UTARA: SULAWESI UTARA - GORONTALO
+      GORONTALO: SULAWESI UTARA - GORONTALO
+    # Cakupan formasi dibaca dari catatan sheet JF.
+    awalan_catatan_formasi_khusus: "HANYA "
+  threshold:
+    proporsi: 0.50
+    kunci_kelompok: [unor_asal, balai_asal, jabatan_lengkap, jenjang]
+  gap:
+    kunci_tujuan: [wilayah_tujuan, jenis_jf]
+
+scenarios:
+  seluruh_jenjang:
+    jenjang_kandidat: null
+    workbook: Talent_Supply_BPPS_Semua_Jenjang.xlsx
+  ahli_pertama_terampil:
+    jenjang_kandidat: [AHLI PERTAMA, TERAMPIL]
+    workbook: Talent_Supply_BPPS_Pertama_Terampil.xlsx
+
+outputs:
+  root: outputs/pipeline
+  internal: internal
+  reference_sheets:
+    perjabatan: Jumlah Perjabatan
+    nama_nama: Nama-nama
